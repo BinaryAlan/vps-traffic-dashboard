@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VPS 流量看板</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    background: #f4f6f8;
+    color: #222;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 24px 16px 48px; }
+  header h1 { margin: 0 0 4px; font-size: 26px; }
+  header .sub { margin: 0; color: #666; font-size: 14px; }
+  #updated { margin: 12px 0 20px; font-size: 13px; color: #555; }
+  #updated .tag {
+    display: inline-block; padding: 1px 8px; border-radius: 10px;
+    background: #e3ecf7; color: #2456a6; font-size: 12px; margin-right: 6px;
+  }
+  #cards {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px;
+  }
+  @media (max-width: 860px) { #cards { grid-template-columns: 1fr; } }
+  .card {
+    background: #fff; border: 1px solid #e0e4e8; border-radius: 12px;
+    padding: 18px; box-shadow: 0 1px 3px rgba(0,0,0,.06);
+  }
+  .card h2 { margin: 0 0 2px; font-size: 18px; }
+  .card .meta { font-size: 13px; color: #777; margin: 0 0 12px; }
+  .pill {
+    display: inline-block; padding: 2px 10px; border-radius: 11px;
+    font-size: 12px; font-weight: 600; margin-bottom: 10px;
+  }
+  .pill.ok   { background: #e6f4ea; color: #1e7b34; }
+  .pill.warn { background: #fef3d7; color: #8a6100; }
+  .pill.bad  { background: #fdecea; color: #b3261e; }
+  .pill.off  { background: #eceff1; color: #607d8b; }
+  .tier {
+    display: inline-block; font-size: 12px; color: #555;
+    border: 1px solid #ccc; border-radius: 4px; padding: 0 6px; margin-left: 6px;
+    vertical-align: 2px;
+  }
+  .row { display: flex; justify-content: space-between; font-size: 14px; margin: 6px 0; }
+  .row .label { color: #666; }
+  .row .value { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .bar {
+    height: 10px; background: #e8ebee; border-radius: 5px;
+    overflow: hidden; margin: 8px 0 4px;
+  }
+  .bar > div { height: 100%; border-radius: 5px; background: #2e9e4f; }
+  .bar.warn > div { background: #e6a100; }
+  .bar.bad  > div { background: #d32f2f; }
+  .bar.off  > div { background: #b0bec5; }
+  .bar-note { font-size: 12px; color: #777; margin: 0 0 8px; }
+  .cost { font-size: 14px; margin: 6px 0 0; }
+  .cost b { color: #b3261e; }
+  .off-note { color: #607d8b; font-size: 14px; margin: 8px 0 0; }
+  section.paste {
+    margin-top: 28px; background: #fff; border: 1px solid #e0e4e8;
+    border-radius: 12px; padding: 18px;
+  }
+  section.paste h2 { margin: 0 0 6px; font-size: 18px; }
+  section.paste p { margin: 0 0 10px; font-size: 14px; color: #555; }
+  section.paste p code {
+    background: #eef1f4; padding: 1px 5px; border-radius: 4px; font-size: 13px;
+  }
+  textarea {
+    width: 100%; min-height: 150px; resize: vertical;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 13px; padding: 10px; border: 1px solid #c9d1d9; border-radius: 8px;
+  }
+  .actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+  button {
+    font-size: 14px; padding: 8px 16px; border-radius: 8px; cursor: pointer;
+    border: 1px solid #2456a6; background: #2456a6; color: #fff;
+  }
+  button.secondary { background: #fff; color: #2456a6; }
+  button:hover { opacity: .9; }
+  #error { color: #b3261e; font-size: 14px; margin: 10px 0 0; }
+  footer { margin-top: 24px; font-size: 12px; color: #999; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>VPS 流量看板</h1>
+    <p class="sub">三个 GCP VPN 节点的出站流量、剩余额度与费用估算。纯静态页面，数据只在浏览器本地解析，不上传到任何地方。</p>
+    <p id="updated"></p>
+  </header>
+
+  <main id="cards"></main>
+
+  <section class="paste">
+    <h2>更新数据</h2>
+    <p>在 Mac 终端运行流量统计脚本 <code>check-traffic.sh</code>，把输出全文粘贴到下面，点击「解析并更新」。</p>
+    <textarea id="input" placeholder="粘贴 check-traffic.sh 的输出……"></textarea>
+    <div class="actions">
+      <button id="parseBtn" type="button">解析并更新</button>
+      <button id="sampleBtn" type="button" class="secondary">填入示例</button>
+      <button id="resetBtn" type="button" class="secondary">恢复示例数据</button>
+    </div>
+    <p id="error" hidden></p>
+  </section>
+
+  <footer>MLH Global Hack Week: Open Source Week 2026 · 纯前端，无后端，不联网。</footer>
+</div>
+
+<script>
+"use strict";
+
+/* 已知节点：地域、熔断线、计费。解析不到的节点用脚本输出里的数字兜底。 */
+var KNOWN_NODES = {
+  "vpn-tw-pro": { region: "台湾 · asia-east1-b", cutoff: 350, pricePerGib: 0.23 },
+  "vpn-tw":     { region: "台湾 · asia-east1-b", cutoff: 195, pricePerGib: 0 },
+  "vpn-sg":     { region: "新加坡 · asia-southeast1-b", cutoff: 195, pricePerGib: 0 }
+};
+
+/* 内置示例数据（虚构数字，仅用于演示页面）。 */
+var SAMPLE_OUTPUT =
+  "=== 台湾极速节点 (vpn-tw-pro | Premium | 状态: RUNNING) ===\n" +
+  "  三个月累计出站(TX): 123.45 GiB / 350 GiB 熔断线（约 $ 28.39 流量费；距离 $200 封顶关机还剩 226.55 GiB）\n" +
+  "  三个月累计入站(RX): 45.67 GiB（GCP 入站免费）\n" +
+  "\n" +
+  "=== 台湾标准节点 (vpn-tw | Standard | 状态: RUNNING) ===\n" +
+  "  本月已用出站(TX): 88.10 GiB / 200 GiB 免费额度（距离 195 GiB 熔断线还剩 106.90 GiB）\n" +
+  "  本月入站(RX):     12.34 GiB（GCP 入站免费）\n" +
+  "\n" +
+  "=== 新加坡标准节点 (vpn-sg | Standard | 状态: RUNNING) ===\n" +
+  "  本月已用出站(TX): 5.20 GiB / 200 GiB 免费额度（距离 195 GiB 熔断线还剩 189.80 GiB）\n" +
+  "  本月入站(RX):     3.10 GiB（GCP 入站免费）";
+
+function fmt(n) { return n.toFixed(2); }
+function fmtShort(n) { return (Math.round(n * 100) / 100) % 1 === 0 ? String(Math.round(n)) : n.toFixed(2); }
+
+/* 解析脚本输出，返回节点数组。节点关机时脚本不输出数字，记为 off。 */
+function parseOutput(text) {
+  var nodes = [];
+  var lines = text.split(/\r?\n/);
+  var current = null;
+
+  function flush() {
+    if (current) nodes.push(current);
+    current = null;
+  }
+
+  lines.forEach(function (line) {
+    var head = line.match(/^===\s*(.+?)\s*\(\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*状态:\s*(.+?)\)\s*===/);
+    if (head) {
+      flush();
+      current = {
+        name: head[1].trim(),
+        id: head[2].trim(),
+        tier: head[3].trim(),
+        status: head[4].trim(),
+        txUsed: null, txLimit: null, rx: null, period: ""
+      };
+      return;
+    }
+    if (!current) return;
+
+    var tx = line.match(/出站\(TX\):\s*([\d.]+)\s*GiB\s*\/\s*([\d.]+)\s*GiB/);
+    if (tx) {
+      current.txUsed = parseFloat(tx[1]);
+      current.txLimit = parseFloat(tx[2]);
+      current.period = line.indexOf("三个月累计") !== -1 ? "三个月累计"
+        : (line.indexOf("本月") !== -1 ? "本月" : "");
+      return;
+    }
+    var rx = line.match(/入站\(RX\):\s*([\d.]+)\s*GiB/);
+    if (rx) current.rx = parseFloat(rx[1]);
+  });
+  flush();
+  return nodes;
+}
+
+function nodeInfo(node) {
+  var known = KNOWN_NODES[node.id] || {};
+  var cutoff = known.cutoff || node.txLimit || 0;
+  var region = known.region || "—";
+  var price = known.pricePerGib || 0;
+  var running = node.status === "RUNNING" && node.txUsed !== null;
+  var remaining = running ? cutoff - node.txUsed : null;
+  var ratio = running && cutoff > 0 ? remaining / cutoff : null;
+  var level = "ok", label = "正常";
+  if (!running) { level = "off"; label = "已关机"; }
+  else if (remaining <= 0) { level = "bad"; label = "已超熔断线"; }
+  else if (ratio < 0.10) { level = "bad"; label = "余量告急"; }
+  else if (ratio < 0.20) { level = "warn"; label = "余量偏低"; }
+  return { cutoff: cutoff, region: region, price: price,
+           running: running, remaining: remaining, ratio: ratio,
+           level: level, label: label };
+}
+
+function esc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function render(nodes, meta) {
+  var host = document.getElementById("cards");
+  host.innerHTML = "";
+  nodes.forEach(function (node) {
+    var info = nodeInfo(node);
+    var card = document.createElement("div");
+    card.className = "card";
+
+    var html = "<h2>" + esc(node.name) + "<span class=\"tier\">" + esc(node.tier) + "</span></h2>"
+      + "<p class=\"meta\">" + esc(node.id) + " · " + esc(info.region) + "</p>"
+      + "<span class=\"pill " + info.level + "\">" + info.label + "</span>";
+
+    if (!info.running) {
+      html += "<p class=\"off-note\">节点当前未运行，脚本没有输出流量数字。开机后重新粘贴输出即可更新。</p>";
+    } else {
+      var pct = Math.min(100, Math.max(0, node.txUsed / info.cutoff * 100));
+      html += "<div class=\"row\"><span class=\"label\">出站 (TX)" + (node.period ? " · " + esc(node.period) : "") + "</span>"
+        + "<span class=\"value\">" + fmt(node.txUsed) + " GiB</span></div>"
+        + "<div class=\"bar " + info.level + "\"><div style=\"width:" + pct.toFixed(1) + "%\"></div></div>"
+        + "<p class=\"bar-note\">熔断线 " + fmtShort(info.cutoff) + " GiB · 已用 " + pct.toFixed(1) + "%"
+        + (node.txLimit && node.txLimit !== info.cutoff ? " · 免费额度 " + fmtShort(node.txLimit) + " GiB" : "") + "</p>"
+        + "<div class=\"row\"><span class=\"label\">距离熔断线还剩</span>"
+        + "<span class=\"value\">" + fmt(info.remaining) + " GiB</span></div>"
+        + "<div class=\"row\"><span class=\"label\">入站 (RX)" + (node.period ? " · " + esc(node.period) : "") + "</span>"
+        + "<span class=\"value\">" + (node.rx === null ? "—" : fmt(node.rx) + " GiB") + "</span></div>";
+      if (info.price > 0) {
+        html += "<p class=\"cost\">预估流量费：<b>$ " + fmt(node.txUsed * info.price) + "</b>"
+          + "（按 $" + info.price + " / GiB）</p>";
+      }
+    }
+    card.innerHTML = html;
+    host.appendChild(card);
+  });
+
+  var updated = document.getElementById("updated");
+  if (meta.sample) {
+    updated.innerHTML = "<span class=\"tag\">示例数据</span>当前显示的是内置示例，粘贴真实脚本输出后会替换为你的数据。";
+  } else {
+    updated.innerHTML = "<span class=\"tag\">已更新</span>最后更新：" + meta.time
+      + " · 数据来源：刚才粘贴的脚本输出（仅保存在本页，不上传）。";
+  }
+}
+
+function showError(msg) {
+  var el = document.getElementById("error");
+  if (msg) { el.textContent = msg; el.hidden = false; }
+  else { el.textContent = ""; el.hidden = true; }
+}
+
+function renderSample() {
+  render(parseOutput(SAMPLE_OUTPUT), { sample: true });
+  showError("");
+}
+
+document.getElementById("parseBtn").addEventListener("click", function () {
+  var text = document.getElementById("input").value;
+  var nodes = parseOutput(text);
+  if (nodes.length === 0) {
+    showError("未能解析出节点数据：请确认粘贴的是 check-traffic.sh 的完整输出（包含形如 === 节点名 (id | Tier | 状态: …) === 的段落）。");
+    return;
+  }
+  render(nodes, { sample: false, time: new Date().toLocaleString("zh-CN") });
+  showError("");
+});
+
+document.getElementById("sampleBtn").addEventListener("click", function () {
+  document.getElementById("input").value = SAMPLE_OUTPUT;
+  showError("");
+});
+
+document.getElementById("resetBtn").addEventListener("click", function () {
+  document.getElementById("input").value = "";
+  renderSample();
+});
+
+renderSample();
+</script>
+</body>
+</html>
